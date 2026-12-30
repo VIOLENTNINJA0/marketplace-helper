@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marketplace Helper
 // @namespace    marketplace-helper
-// @version      0.4.3
+// @version      0.5.0
 // @description  Dims opened listings, hides unwanted words, copies title and price, and tightens the Marketplace layout.
 // @match        https://www.facebook.com/*
 // @match        https://web.facebook.com/*
@@ -39,9 +39,6 @@
 .fbm-list .fbm-thumb { flex: 0 0 110px !important; width: 110px !important; height: 110px !important; position: relative !important; overflow: hidden !important; border-radius: 8px; }
 .fbm-list .fbm-thumb * { padding-top: 0 !important; height: 100% !important; }
 .fbm-list .fbm-thumb img { position: absolute !important; inset: 0; width: 100% !important; object-fit: cover !important; }
-
-[data-fbm-sorting] { overflow-anchor: none; }
-[data-fbm-sorting] > * { order: 1000000; overflow-anchor: none; }
 `);
   const ITEM = /\/marketplace\/item\/(\d+)/;
   const LINKS = 'a[href*="/marketplace/item/"]';
@@ -56,7 +53,7 @@
     new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(w)}(?!\\p{L})`, 'iu'));
 
   // Card text is: price line(s), title, location. Keep only the title.
-  function titleOf(link) {
+  function textOf(link) {
     const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT);
     const parts = [];
     while (walker.nextNode()) {
@@ -65,8 +62,8 @@
     }
     const isPrice = t => /^(free|(?:[A-Z]{2,3}|[$€£﷼])?\s?[\d.,]+\s?(?:[A-Z]{2,3}|[$€£﷼])?)$/i.test(t);
     const rest = parts.filter(t => !isPrice(t) && !PRICE.test(t));
-    if (rest.length > 1) rest.pop(); // location
-    return rest.join(' ');
+    const place = rest.length > 1 ? rest.pop() : '';
+    return { title: rest.join(' '), place };
   }
 
   const itemIds = el => new Set([...el.querySelectorAll(LINKS)].map(a => a.href.match(ITEM)?.[1]));
@@ -101,79 +98,125 @@
   function priceOf(cell) {
     const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
-      const t = walker.currentNode.textContent.replace(/[\u200e\u200f]/g, '').trim();
-      if (!PRICE.test(t)) continue;
-      const number = t.match(/\d[\d,]*(\.\d+)?/);
-      return number ? parseFloat(number[0].replace(/,/g, '')) : 0; // "Free"
+      const text = walker.currentNode.textContent.replace(/[\u200e\u200f]/g, '').trim();
+      if (!PRICE.test(text)) continue;
+      const number = text.match(/\d[\d,]*(\.\d+)?/);
+      return { text, value: number ? parseFloat(number[0].replace(/,/g, '')) : 0 }; // "Free"
     }
-    return null;
+    return { text: '', value: null };
   }
 
-  // Facebook puts other items between cards, some with text. Only a visible,
-  // full-width line of text counts as a section heading.
-  function isHeading(el, grid) {
-    if (!el.textContent.trim() || el.querySelector('img')) return false;
-    const box = el.getBoundingClientRect();
-    return box.height > 0 && box.width >= grid.getBoundingClientRect().width * 0.9;
+  // Listings seen while scrolling the current search. A new search starts again.
+  const found = new Map();
+  let searchKey = '';
+  function startSearch() {
+    const query = new URLSearchParams(location.search);
+    for (const name of ['ref', 'referral_code', 'referral_story_type', 'tracking']) query.delete(name);
+    const key = `${location.pathname}?${query}`;
+    if (key !== searchKey) { found.clear(); searchKey = key; }
   }
 
-  // Reorders visually, leaving Facebook's own page structure untouched.
-  // Once you have scrolled down, placed cards stay where they are and newly
-  // loaded ones are sorted among themselves below them, so the page never jumps.
-  let sortedAs = '';
-  function sortGrids(grids) {
-    const direction = sortDirection();
-    const key = `${direction} ${location.pathname}${location.search}`;
-    if (key !== sortedAs || !direction) {
-      for (const el of document.querySelectorAll('[data-fbm-order]')) {
-        el.style.order = '';
-        delete el.dataset.fbmOrder;
-      }
-      for (const el of document.querySelectorAll('[data-fbm-sorting]')) delete el.dataset.fbmSorting;
-      sortedAs = key;
+  function collect(id, link, cell, title, place) {
+    const price = priceOf(cell);
+    const img = link.querySelector('img')?.src || found.get(id)?.img || '';
+    if (title || price.text) found.set(id, { id, title, place, price, img });
+  }
+
+  // Hidden words removed, repeats (same title and price) dropped, then sorted.
+  function results() {
+    const unique = new Map();
+    for (const item of found.values()) {
+      if (patterns.some(p => p.test(item.title))) continue;
+      const key = item.title ? `${item.title.toLowerCase()}|${item.price.value}` : item.id;
+      if (!unique.has(key)) unique.set(key, item);
     }
-    if (!direction) return;
-    const put = (el, order, id = '') => { el.style.order = order; el.dataset.fbmOrder = id; };
-    for (const grid of grids) {
-      grid.dataset.fbmSorting = '';
-      const keep = grid.getBoundingClientRect().top < -200;
-      let section = 0, cards = [], blanks = [];
-      const flush = () => {
-        let next = section * 10000;
-        const fresh = cards.filter(c => {
-          // Facebook can reuse an element for another listing, so compare ids.
-          if (!keep || c.el.dataset.fbmOrder !== c.id) return true;
-          next = Math.max(next, Number(c.el.style.order) + 1);
-          return false;
-        });
-        // Cards without a price go last.
-        fresh.sort((a, b) => (a.price === null) - (b.price === null) || (a.price - b.price) * direction);
-        fresh.forEach((c, i) => put(c.el, next + i, c.id));
-        for (const el of blanks) put(el, section * 10000 + 9000);
-        cards = []; blanks = [];
-      };
-      for (const el of grid.children) {
-        const link = el.matches(LINKS) ? el : el.querySelector(LINKS);
-        if (link) cards.push({ el, id: link.href.match(ITEM)?.[1] ?? '', price: priceOf(el) });
-        else if (isHeading(el, grid)) { // never sort across a heading
-          flush(); section++; put(el, section * 10000 - 1);
-        } else blanks.push(el);
-      }
-      flush();
-    }
+    const list = [...unique.values()], direction = sortDirection();
+    if (direction) list.sort((a, b) => (a.price.value === null) - (b.price.value === null) ||
+      (a.price.value - b.price.value) * direction);
+    return list;
+  }
+
+  let view;
+  const make = (tag, props = {}, ...children) => {
+    const el = Object.assign(document.createElement(tag), props);
+    el.append(...children);
+    return el;
+  };
+
+  function closeView() { view?.remove(); view = null; }
+
+  function openView() {
+    closeView();
+    view = make('div');
+    view.style.cssText = 'position:fixed;inset:0;z-index:2147483600;';
+    view.dataset.theme = ui.host.dataset.theme;
+    const root = view.attachShadow({ mode: 'open' });
+    const style = make('style', { textContent: `
+      :host { --bg:var(--surface-background,#f0f2f5); --card:var(--card-background,#fff); --text:var(--primary-text,#050505);
+        --muted:var(--secondary-text,#65676b); --round:var(--secondary-button-background,#e4e6eb); --blue:var(--accent,#0866ff); }
+      :host([data-theme="dark"]) { --bg:var(--web-wash,#1c1c1d); --card:var(--card-background,#252728); --text:var(--primary-text,#e2e5e9);
+        --muted:var(--secondary-text,#b0b3b8); --round:var(--secondary-button-background,#ffffff1a); }
+      * { box-sizing:border-box; margin:0; font-family:"Segoe UI",Helvetica,Arial,sans-serif; }
+      #page { height:100%; overflow-y:auto; overscroll-behavior:contain; background:var(--bg); color:var(--text); }
+      header { position:sticky; top:0; z-index:1; display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:12px 16px; background:var(--card); box-shadow:0 1px 3px #0003; }
+      h2 { font-size:20px; margin-right:auto; }
+      button { height:36px; padding:0 14px; border:0; border-radius:6px; background:var(--round); color:var(--text); font-weight:600; cursor:pointer; }
+      button[aria-pressed="true"] { background:var(--blue); color:#fff; }
+      main { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:16px 8px; padding:16px; }
+      a { color:inherit; text-decoration:none; min-width:0; }
+      a.seen { opacity:.4; }
+      img, .blank { display:block; width:100%; aspect-ratio:1; object-fit:cover; border-radius:8px; background:var(--round); }
+      b { display:block; margin-top:8px; font-size:17px; }
+      span { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:15px; }
+      small { display:block; color:var(--muted); font-size:13px; }
+    ` });
+    const heading = make('h2'), grid = make('main');
+    const order = [['price_ascend', 'Lowest first'], ['price_descend', 'Highest first'], ['off', 'As found']]
+      .map(([value, label]) => make('button', { textContent: label, value }));
+    const render = () => {
+      const list = results(), direction = sortDirection();
+      heading.textContent = `${list.length} listings`;
+      for (const b of order) b.setAttribute('aria-pressed', b.value === (direction === 1 ? 'price_ascend' : direction === -1 ? 'price_descend' : 'off'));
+      grid.replaceChildren(...list.map(item => {
+        const link = make('a', { href: `/marketplace/item/${item.id}/`, target: '_blank', rel: 'noopener',
+          className: state.dim && item.id in state.seen ? 'seen' : '' },
+          item.img ? make('img', { src: item.img, loading: 'lazy', alt: '' }) : make('div', { className: 'blank' }),
+          make('b', { textContent: item.price.text }),
+          make('span', { textContent: item.title, title: item.title, dir: 'auto' }),
+          make('small', { textContent: item.place, dir: 'auto' }));
+        link.onclick = () => { if (state.dim) link.classList.add('seen'); };
+        return link;
+      }));
+    };
+    for (const b of order) b.onclick = () => {
+      state.sort = b.value;
+      api.storage.local.set({ sort: state.sort });
+      ui.host.shadowRoot.querySelector(`[name="sort"][value="${b.value}"]`).checked = true;
+      render();
+    };
+    const close = make('button', { textContent: 'Close', onclick: closeView });
+    root.append(style, make('div', { id: 'page' }, make('header', {}, heading, ...order, close), grid));
+    view.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Escape') closeView(); });
+    render();
+    document.documentElement.append(view);
+    close.focus();
   }
 
   function apply() {
     const onMarket = location.pathname.startsWith('/marketplace');
     if (ui) ui.host.style.display = onMarket ? '' : 'none';
+    if (!onMarket) closeView();
     if (!onMarket) return;
     let hidden = 0;
     const grids = new Set();
+    const collecting = !ITEM.test(location.pathname); // not the related items on a listing
+    if (collecting) startSearch();
     for (const link of document.querySelectorAll(LINKS)) {
       const id = link.href.match(ITEM)?.[1];
       if (!id) continue;
       const cell = cellOf(link);
-      const title = titleOf(link);
+      const { title, place } = textOf(link);
+      if (collecting) collect(id, link, cell, title, place);
       const hide = patterns.some(p => p.test(title));
       cell.classList.toggle('fbm-hidden', hide);
       cell.classList.toggle('fbm-seen', state.dim && id in state.seen);
@@ -191,7 +234,7 @@
         el.classList.add('fbm-wide');
       }
     }
-    sortGrids(grids);
+    if (ui) ui.view.textContent = `View sorted (${results().length})`;
     if (ui) ui.count.textContent = `${hidden} listing(s) hidden on this page`;
     placeButton();
   }
@@ -237,28 +280,6 @@
     ui.panel.style.maxHeight = `${below ? innerHeight - Math.max(8, icon + 42) - 8 : icon - 14}px`;
   }
 
-  // Page structure only: no titles, names or search words.
-  function sortReport() {
-    const groups = new Map();
-    for (const link of document.querySelectorAll(LINKS)) {
-      const cell = cellOf(link), parent = cell.parentElement;
-      if (!groups.has(parent)) groups.set(parent, new Set());
-      groups.get(parent).add(cell);
-    }
-    const describe = el => {
-      const c = getComputedStyle(el);
-      return `${el.tagName.toLowerCase()} ${c.display} ${c.flexDirection} ${c.flexWrap} children=${el.children.length}`;
-    };
-    const lines = [`version 0.4.3, sortBy=${new URLSearchParams(location.search).get('sortBy')}, setting=${state.sort}`,
-      `links=${document.querySelectorAll(LINKS).length}, groups=${groups.size}`];
-    [...groups].slice(0, 15).forEach(([parent, cells], i) => {
-      const first = [...cells].slice(0, 6);
-      lines.push(`#${i} cells=${cells.size} sidebar=${!!parent.querySelector(SIDEBAR)} | ${describe(parent)} | up: ${parent.parentElement ? describe(parent.parentElement) : '-'}`,
-        `   prices=${first.map(priceOf)} order=${first.map(c => c.style.order || '-')} top=${first.map(c => Math.round(c.getBoundingClientRect().top))}`);
-    });
-    return lines.join('\n');
-  }
-
   function buildUI() {
     const host = document.createElement('div');
     host.style.cssText = 'position:fixed;z-index:2147483000;';
@@ -282,6 +303,7 @@
         #panel[hidden] { display:none; }
         h2 { font-size:20px; margin-bottom:12px; }
         h3 { font-size:17px; margin-bottom:8px; }
+        #view { width:100%; height:36px; border:0; border-radius:6px; background:var(--blue); color:#fff; font-weight:600; cursor:pointer; }
         hr { border:0; border-top:1px solid var(--line); margin:12px 0; }
         textarea { width:100%; height:96px; resize:vertical; padding:8px 12px; background:var(--field); color:var(--text); border:1px solid var(--line); border-radius:8px; outline:0; }
         textarea:focus { border-color:var(--blue); }
@@ -293,14 +315,16 @@
         #dim::after { content:""; position:absolute; top:2px; left:2px; width:16px; height:16px; border-radius:50%; background:#fff; transition:left .15s; }
         #dim:checked { background:var(--blue); }
         #dim:checked::after { left:18px; }
-        #clear, #report { width:100%; height:36px; margin-top:8px; border:0; border-radius:6px; background:var(--soft); color:var(--soft-text); font-weight:600; cursor:pointer; }
-        #clear:hover, #report:hover { filter:brightness(1.1); }
+        #clear { width:100%; height:36px; margin-top:8px; border:0; border-radius:6px; background:var(--soft); color:var(--soft-text); font-weight:600; cursor:pointer; }
+        #clear:hover { filter:brightness(1.1); }
       </style>
       <button id="icon" title="Marketplace Helper" aria-label="Marketplace Helper" aria-expanded="false">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/></svg>
       </button>
       <div id="panel" hidden>
         <h2>Power search</h2>
+        <button id="view">View sorted (0)</button>
+        <hr>
         <h3>Hide titles containing</h3>
         <textarea id="words" dir="auto" aria-label="Words to hide, one per line" placeholder="One word or phrase per line"></textarea>
         <div id="count"></div>
@@ -318,7 +342,6 @@
         <hr>
         <label class="row">Dim listings I've opened<input type="checkbox" id="dim"></label>
         <button id="clear">Forget opened listings</button>
-        <button id="report">Copy sort report</button>
       </div>`;
     const $ = id => root.getElementById(id);
     $('words').value = state.words.join('\n');
@@ -339,16 +362,12 @@
     };
     for (const radio of root.querySelectorAll('[name="layout"]')) radio.onchange = e => { state.layout = e.target.value; api.storage.local.set({ layout: state.layout }); schedule(); };
     $('dim').onchange = e => { state.dim = e.target.checked; api.storage.local.set({ dim: state.dim }); schedule(); };
-    $('report').onclick = async () => {
-      try { await navigator.clipboard.writeText(sortReport()); $('report').textContent = 'Copied'; }
-      catch { $('report').textContent = 'Copy failed'; }
-      setTimeout(() => { $('report').textContent = 'Copy sort report'; }, 2000);
-    };
+    $('view').onclick = () => { $('panel').hidden = true; $('icon').setAttribute('aria-expanded', false); openView(); };
     $('clear').onclick = () => { state.seen = {}; api.storage.local.set({ seen: {} }); schedule(); };
     // Stop Facebook's keyboard shortcuts from firing while typing here.
     for (const type of ['keydown', 'keyup', 'keypress']) host.addEventListener(type, e => e.stopPropagation());
     document.documentElement.append(host);
-    ui = { host, panel: $('panel'), count: $('count') };
+    ui = { host, panel: $('panel'), count: $('count'), view: $('view') };
   }
 
   const PRICE = /^(free|((?:[A-Z]{2,3}|[$€£﷼]|د\.ك\.?)\s?\d[\d.,]*|\d[\d.,]*\s?(?:[A-Z]{2,3}|[$€£﷼]|د\.ك\.?)))$/i;
