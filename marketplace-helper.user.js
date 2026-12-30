@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marketplace Helper
 // @namespace    marketplace-helper
-// @version      0.3.0
+// @version      0.4.0
 // @description  Dims opened listings, hides unwanted words, copies title and price, and tightens the Marketplace layout.
 // @match        https://www.facebook.com/*
 // @match        https://web.facebook.com/*
@@ -44,7 +44,7 @@
   const LINKS = 'a[href*="/marketplace/item/"]';
   const SEARCH = 'input[aria-label="Search Marketplace"]';
   const SIDEBAR = `${SEARCH}, [role="navigation"]`;
-  const state = { seen: {}, words: [], dim: true, layout: 'default' };
+  const state = { seen: {}, words: [], dim: true, layout: 'default', sort: 'auto' };
   let ui, patterns = [], lastPath = '', timer;
 
   const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -61,7 +61,7 @@
       if (t) parts.push(t);
     }
     const isPrice = t => /^(free|(?:[A-Z]{2,3}|[$€£﷼])?\s?[\d.,]+\s?(?:[A-Z]{2,3}|[$€£﷼])?)$/i.test(t);
-    const rest = parts.filter(t => !isPrice(t));
+    const rest = parts.filter(t => !isPrice(t) && !PRICE.test(t));
     if (rest.length > 1) rest.pop(); // location
     return rest.join(' ');
   }
@@ -86,6 +86,52 @@
     while (child.parentElement !== link && !child.parentElement.textContent.trim()) child = child.parentElement;
     child.parentElement.classList.add('fbm-row');
     child.classList.add('fbm-thumb');
+  }
+
+  // 'auto' follows the price sort selected in Facebook (it appears in the address).
+  function sortDirection() {
+    const by = state.sort === 'auto' ? new URLSearchParams(location.search).get('sortBy') : state.sort;
+    return by === 'price_ascend' ? 1 : by === 'price_descend' ? -1 : 0;
+  }
+
+  // The first price on a card is the current one; a crossed-out price comes after it.
+  function priceOf(cell) {
+    const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const t = walker.currentNode.textContent.replace(/[\u200e\u200f]/g, '').trim();
+      if (!PRICE.test(t)) continue;
+      const number = t.match(/\d[\d,]*(\.\d+)?/);
+      return number ? parseFloat(number[0].replace(/,/g, '')) : 0; // "Free"
+    }
+    return null;
+  }
+
+  // Reorders visually, leaving Facebook's own page structure untouched.
+  function sortGrids(grids) {
+    for (const el of document.querySelectorAll('[data-fbm-order]')) {
+      el.style.order = '';
+      delete el.dataset.fbmOrder;
+    }
+    const direction = sortDirection();
+    if (!direction) return;
+    const put = (el, order) => { el.style.order = order; el.dataset.fbmOrder = ''; };
+    for (const grid of grids) {
+      let section = 0, cards = [], blanks = [];
+      const flush = () => {
+        // Cards without a price go last.
+        cards.sort((a, b) => (a.price === null) - (b.price === null) || (a.price - b.price) * direction);
+        cards.forEach((c, i) => put(c.el, section * 10000 + i));
+        for (const el of blanks) put(el, section * 10000 + 9000);
+        cards = []; blanks = [];
+      };
+      for (const el of grid.children) {
+        if (el.matches(LINKS) || el.querySelector(LINKS)) cards.push({ el, price: priceOf(el) });
+        else if (el.textContent.trim()) { // a heading: never sort across it
+          flush(); section++; put(el, section * 10000 - 1);
+        } else blanks.push(el);
+      }
+      flush();
+    }
   }
 
   function apply() {
@@ -116,6 +162,7 @@
         el.classList.add('fbm-wide');
       }
     }
+    sortGrids(grids);
     if (ui) ui.count.textContent = `${hidden} listing(s) hidden on this page`;
     placeButton();
   }
@@ -154,8 +201,11 @@
       s.top = `${innerHeight - 56}px`;
     }
     ui.panel.style.left = `${Math.max(8, Math.min(parseFloat(s.left), innerWidth - 328))}px`;
-    ui.panel.style.top = `${Math.max(8, Math.min(parseFloat(s.top) + 42, innerHeight - 560))}px`;
-    ui.panel.style.maxHeight = `${innerHeight - parseFloat(ui.panel.style.top) - 8}px`;
+    // Open below the icon (above it when it sits at the bottom) and scroll if too tall.
+    const icon = parseFloat(s.top), below = icon < innerHeight / 2;
+    ui.panel.style.top = below ? `${Math.max(8, icon + 42)}px` : 'auto';
+    ui.panel.style.bottom = below ? 'auto' : `${innerHeight - icon + 6}px`;
+    ui.panel.style.maxHeight = `${below ? innerHeight - Math.max(8, icon + 42) - 8 : icon - 14}px`;
   }
 
   function buildUI() {
@@ -204,6 +254,12 @@
         <textarea id="words" dir="auto" aria-label="Words to hide, one per line" placeholder="One word or phrase per line"></textarea>
         <div id="count"></div>
         <hr>
+        <h3>Sort by price</h3>
+        <label class="row">Follow Facebook's choice<input type="radio" name="sort" value="auto"></label>
+        <label class="row">Lowest first<input type="radio" name="sort" value="price_ascend"></label>
+        <label class="row">Highest first<input type="radio" name="sort" value="price_descend"></label>
+        <label class="row">Off<input type="radio" name="sort" value="off"></label>
+        <hr>
         <h3>Layout</h3>
         <label class="row">Facebook default<input type="radio" name="layout" value="default"></label>
         <label class="row">More per row<input type="radio" name="layout" value="dense"></label>
@@ -216,6 +272,10 @@
     $('words').value = state.words.join('\n');
     (root.querySelector(`[value="${state.layout}"]`) ?? root.querySelector('[value="default"]')).checked = true;
     $('dim').checked = state.dim;
+    for (const radio of root.querySelectorAll('[name="sort"]')) {
+      radio.checked = radio.value === state.sort;
+      radio.onchange = e => { state.sort = e.target.value; api.storage.local.set({ sort: state.sort }); schedule(); };
+    }
     $('icon').onclick = () => {
       $('panel').hidden = !$('panel').hidden;
       $('icon').setAttribute('aria-expanded', !$('panel').hidden);
