@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marketplace Helper
 // @namespace    marketplace-helper
-// @version      0.7.0
+// @version      0.8.0
 // @description  Dims opened listings, hides unwanted words, copies title and price, and tightens the Marketplace layout.
 // @match        https://www.facebook.com/*
 // @match        https://web.facebook.com/*
@@ -135,11 +135,22 @@
   // Listings seen while scrolling the current search. A new search starts again.
   const found = new Map();
   let searchKey = '';
+  const limits = { min: null, max: null };
+  const outside = value => (limits.min !== null || limits.max !== null) &&
+    (value === null || (limits.min !== null && value < limits.min) || (limits.max !== null && value > limits.max));
   function startSearch() {
     const query = new URLSearchParams(location.search);
     for (const name of ['ref', 'referral_code', 'referral_story_type', 'tracking']) query.delete(name);
     const key = `${location.pathname}?${query}`;
-    if (key !== searchKey) { found.clear(); searchKey = key; }
+    if (key === searchKey) return;
+    found.clear();
+    searchKey = key;
+    // Start from the price range already set in Facebook, if any.
+    for (const [end, name] of [['min', 'minPrice'], ['max', 'maxPrice']]) {
+      const value = query.get(name);
+      limits[end] = value === null || value === '' || isNaN(value) ? null : Number(value);
+      if (ui) ui.host.shadowRoot.getElementById(end).value = limits[end] ?? '';
+    }
   }
 
   function collect(id, link, cell, title, place) {
@@ -152,7 +163,7 @@
   function results() {
     const unique = new Map();
     for (const item of found.values()) {
-      if (patterns.some(p => p.test(item.title))) continue;
+      if (patterns.some(p => p.test(item.title)) || outside(item.price.value)) continue;
       const key = item.title ? `${item.title.toLowerCase()}|${item.price.value}` : item.id;
       if (!unique.has(key)) unique.set(key, item);
     }
@@ -338,6 +349,9 @@
         textarea { width:100%; height:96px; resize:vertical; padding:8px 12px; background:var(--field); color:var(--text); border:1px solid var(--line); border-radius:8px; outline:0; }
         textarea:focus { border-color:var(--blue); }
         #count { color:var(--muted); font-size:13px; margin-top:4px; }
+        .range { display:flex; align-items:center; gap:10px; }
+        .range input { flex:1; min-width:0; width:auto; height:40px; padding:0 12px; background:var(--field); color:var(--text); border:1px solid var(--line); border-radius:8px; outline:0; cursor:text; }
+        .range input:focus { border-color:var(--blue); }
         label.row { display:flex; justify-content:space-between; align-items:center; padding:8px; margin:0 -8px; border-radius:8px; cursor:pointer; font-weight:500; }
         label.row:hover { background:var(--hover); }
         input { width:18px; height:18px; accent-color:var(--blue); cursor:pointer; }
@@ -365,6 +379,9 @@
         <label class="row">Price: Lowest first<input type="radio" name="sort" value="price_ascend"></label>
         <label class="row">Price: Highest first<input type="radio" name="sort" value="price_descend"></label>
         <hr>
+        <h3>Price</h3>
+        <div class="range"><input type="number" id="min" min="0" placeholder="Min." aria-label="Minimum price">to<input type="number" id="max" min="0" placeholder="Max." aria-label="Maximum price"></div>
+        <hr>
         <h3>Layout</h3>
         <label class="row">Facebook default<input type="radio" name="layout" value="default"></label>
         <label class="row">More per row<input type="radio" name="layout" value="dense"></label>
@@ -379,6 +396,11 @@
     $('dim').checked = state.dim;
     for (const radio of root.querySelectorAll('[name="sort"]')) radio.onchange = e => chooseSort(e.target.value);
     $('icon').onclick = openView;
+    for (const end of ['min', 'max']) $(end).oninput = e => {
+      limits[end] = e.target.value === '' ? null : Number(e.target.value);
+      view?.render();
+      schedule();
+    };
     $('words').oninput = e => {
       state.words = e.target.value.split('\n').map(w => w.trim()).filter(Boolean);
       compile(); api.storage.local.set({ words: state.words }); schedule(); view?.render();
