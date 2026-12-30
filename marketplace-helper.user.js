@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marketplace Helper
 // @namespace    marketplace-helper
-// @version      0.4.1
+// @version      0.4.2
 // @description  Dims opened listings, hides unwanted words, copies title and price, and tightens the Marketplace layout.
 // @match        https://www.facebook.com/*
 // @match        https://web.facebook.com/*
@@ -106,6 +106,14 @@
     return null;
   }
 
+  // Facebook puts other items between cards, some with text. Only a visible,
+  // full-width line of text counts as a section heading.
+  function isHeading(el, grid) {
+    if (!el.textContent.trim() || el.querySelector('img')) return false;
+    const box = el.getBoundingClientRect();
+    return box.height > 0 && box.width >= grid.getBoundingClientRect().width * 0.9;
+  }
+
   // Reorders visually, leaving Facebook's own page structure untouched.
   function sortGrids(grids) {
     for (const el of document.querySelectorAll('[data-fbm-order]')) {
@@ -126,7 +134,7 @@
       };
       for (const el of grid.children) {
         if (el.matches(LINKS) || el.querySelector(LINKS)) cards.push({ el, price: priceOf(el) });
-        else if (el.textContent.trim()) { // a heading: never sort across it
+        else if (isHeading(el, grid)) { // never sort across a heading
           flush(); section++; put(el, section * 10000 - 1);
         } else blanks.push(el);
       }
@@ -220,7 +228,7 @@
       const c = getComputedStyle(el);
       return `${el.tagName.toLowerCase()} ${c.display} ${c.flexDirection} ${c.flexWrap} children=${el.children.length}`;
     };
-    const lines = [`version 0.4.1, sortBy=${new URLSearchParams(location.search).get('sortBy')}, setting=${state.sort}`,
+    const lines = [`version 0.4.2, sortBy=${new URLSearchParams(location.search).get('sortBy')}, setting=${state.sort}`,
       `links=${document.querySelectorAll(LINKS).length}, groups=${groups.size}`];
     [...groups].slice(0, 15).forEach(([parent, cells], i) => {
       const first = [...cells].slice(0, 6);
