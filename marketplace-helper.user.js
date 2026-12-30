@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marketplace Helper
 // @namespace    marketplace-helper
-// @version      0.6.0
+// @version      0.7.0
 // @description  Dims opened listings, hides unwanted words, copies title and price, and tightens the Marketplace layout.
 // @match        https://www.facebook.com/*
 // @match        https://web.facebook.com/*
@@ -57,7 +57,7 @@
     const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT);
     const parts = [];
     while (walker.nextNode()) {
-      const t = walker.currentNode.textContent.trim();
+      const t = walker.currentNode.textContent.replace(/[\u061c\u200e\u200f]/g, '').trim();
       if (t) parts.push(t);
     }
     const isPrice = t => /^(free|(?:[A-Z]{2,3}|[$€£﷼])?\s?[\d.,]+\s?(?:[A-Z]{2,3}|[$€£﷼])?)$/i.test(t);
@@ -124,7 +124,7 @@
   function priceOf(cell) {
     const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
-      const text = walker.currentNode.textContent.replace(/[\u200e\u200f]/g, '').trim();
+      const text = walker.currentNode.textContent.replace(/[\u061c\u200e\u200f]/g, '').trim();
       if (!PRICE.test(text)) continue;
       const number = text.match(/\d[\d,]*(\.\d+)?/);
       return { text, value: number ? parseFloat(number[0].replace(/,/g, '')) : 0 }; // "Free"
@@ -272,7 +272,7 @@
         el.classList.add('fbm-wide');
       }
     }
-    if (ui) ui.view.textContent = `View sorted (${results().length})`;
+    if (ui) ui.pill.textContent = `${results().length} sorted`;
     if (ui) ui.count.textContent = `${hidden} listing(s) hidden on this page`;
     placeButton();
   }
@@ -295,27 +295,16 @@
 
   function placeButton() {
     if (!ui || view) return;
-    const input = document.querySelector(SEARCH);
-    const r = (input?.closest('label') ?? input)?.getBoundingClientRect();
-    const s = ui.host.style;
     // Follow Facebook's light or dark mode.
     const rgb = getComputedStyle(document.body).backgroundColor.match(/[\d.]+/g)?.map(Number);
     const dark = document.documentElement.classList.contains('__fb-dark-mode') ||
       (rgb && rgb[3] !== 0 && rgb[0] + rgb[1] + rgb[2] < 384);
     ui.host.dataset.theme = dark ? 'dark' : 'light';
-    if (r && r.width) {
-      s.left = `${Math.min(r.right + 6, innerWidth - 40)}px`;
-      s.top = `${r.top + r.height / 2 - 18}px`;
-    } else { // search bar not found: use the bottom-left corner
-      s.left = '16px';
-      s.top = `${innerHeight - 56}px`;
-    }
-    ui.panel.style.left = `${Math.max(8, Math.min(parseFloat(s.left), innerWidth - 328))}px`;
-    // Open below the icon (above it when it sits at the bottom) and scroll if too tall.
-    const icon = parseFloat(s.top), below = icon < innerHeight / 2;
-    ui.panel.style.top = below ? `${Math.max(8, icon + 42)}px` : 'auto';
-    ui.panel.style.bottom = below ? 'auto' : `${innerHeight - icon + 6}px`;
-    ui.panel.style.maxHeight = `${below ? innerHeight - Math.max(8, icon + 42) - 8 : icon - 14}px`;
+    const search = [...document.querySelectorAll('[aria-label="Search Facebook"]')]
+      .map(el => (el.closest('label') ?? el).getBoundingClientRect()).find(r => r.width);
+    // If the search button is not found, use its usual spot beside the logo.
+    ui.host.style.left = `${search ? search.right + 8 : 112}px`;
+    ui.host.style.top = `${search ? search.top + search.height / 2 - 20 : 8}px`;
   }
 
   function buildUI() {
@@ -334,15 +323,16 @@
           --soft: var(--primary-deemphasized-button-background, #0866ff33); --soft-text: var(--primary-deemphasized-button-text, #75b6ff);
           --round: var(--secondary-button-background, #ffffff1a); }
         * { box-sizing:border-box; margin:0; font-family:"Segoe UI Historic","Segoe UI",Helvetica,Arial,sans-serif; font-size:15px; }
-        #icon { width:36px; height:36px; border-radius:50%; border:0; background:var(--round); color:var(--text); cursor:pointer; display:grid; place-items:center; }
-        #icon:hover { filter:brightness(1.15); }
-        #icon[aria-expanded="true"] { background:var(--soft); color:var(--soft-text); }
+        #icon { display:flex; align-items:center; gap:6px; padding:0; border:0; background:none; color:var(--text); cursor:pointer; }
+        #icon span { background:var(--round); display:grid; place-items:center; white-space:nowrap; }
+        #icon .circle { width:40px; height:40px; border-radius:50%; }
+        #pill { height:32px; padding:0 12px; border-radius:16px; font-weight:600; font-size:14px; }
+        #icon:hover span { filter:brightness(1.15); }
         #panel { position:fixed; width:320px; overflow-y:auto; padding:16px; background:var(--bg); color:var(--text); border-radius:8px; box-shadow:0 12px 28px #0003, 0 2px 4px #0000001a, 0 0 0 1px var(--line); }
         #panel[hidden] { display:none; }
         h2 { font-size:20px; margin-bottom:12px; }
         h3 { font-size:17px; margin-bottom:8px; }
-        #view { width:100%; height:36px; border:0; border-radius:6px; background:var(--blue); color:#fff; font-weight:600; cursor:pointer; }
-        :host([data-docked]) #icon, :host([data-docked]) #view, :host([data-docked]) #view + hr, :host([data-docked]) #count { display:none; }
+        :host([data-docked]) #icon, :host([data-docked]) #count { display:none; }
         :host([data-docked]) #panel { left:0; top:0; bottom:0; width:340px; border-radius:0; box-shadow:1px 0 0 var(--line); }
         hr { border:0; border-top:1px solid var(--line); margin:12px 0; }
         textarea { width:100%; height:96px; resize:vertical; padding:8px 12px; background:var(--field); color:var(--text); border:1px solid var(--line); border-radius:8px; outline:0; }
@@ -358,13 +348,12 @@
         #clear { width:100%; height:36px; margin-top:8px; border:0; border-radius:6px; background:var(--soft); color:var(--soft-text); font-weight:600; cursor:pointer; }
         #clear:hover { filter:brightness(1.1); }
       </style>
-      <button id="icon" title="Marketplace Helper" aria-label="Marketplace Helper" aria-expanded="false">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/></svg>
+      <button id="icon" title="Open sorted listings">
+        <span class="circle"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/></svg></span>
+        <span id="pill">0 sorted</span>
       </button>
       <div id="panel" hidden>
         <h2>Power search</h2>
-        <button id="view">View sorted (0)</button>
-        <hr>
         <h3>Hide titles containing</h3>
         <textarea id="words" dir="auto" aria-label="Words to hide, one per line" placeholder="One word or phrase per line"></textarea>
         <div id="count"></div>
@@ -389,24 +378,19 @@
     (root.querySelector(`[value="${state.layout}"]`) ?? root.querySelector('[value="default"]')).checked = true;
     $('dim').checked = state.dim;
     for (const radio of root.querySelectorAll('[name="sort"]')) radio.onchange = e => chooseSort(e.target.value);
-    $('icon').onclick = () => {
-      $('panel').hidden = !$('panel').hidden;
-      $('icon').setAttribute('aria-expanded', !$('panel').hidden);
-      placeButton();
-    };
+    $('icon').onclick = openView;
     $('words').oninput = e => {
       state.words = e.target.value.split('\n').map(w => w.trim()).filter(Boolean);
       compile(); api.storage.local.set({ words: state.words }); schedule(); view?.render();
     };
     for (const radio of root.querySelectorAll('[name="layout"]')) radio.onchange = e => { state.layout = e.target.value; api.storage.local.set({ layout: state.layout }); schedule(); view?.render(); };
     $('dim').onchange = e => { state.dim = e.target.checked; api.storage.local.set({ dim: state.dim }); schedule(); view?.render(); };
-    $('view').onclick = () => { $('panel').hidden = true; $('icon').setAttribute('aria-expanded', false); openView(); };
     $('clear').onclick = () => { state.seen = {}; api.storage.local.set({ seen: {} }); schedule(); view?.render(); };
     // Stop Facebook's keyboard shortcuts from firing while typing here.
     for (const type of ['keydown', 'keyup', 'keypress']) host.addEventListener(type, e => e.stopPropagation());
     host.addEventListener('keydown', e => { if (e.key === 'Escape') closeView(); });
     document.documentElement.append(host);
-    ui = { host, panel: $('panel'), count: $('count'), view: $('view') };
+    ui = { host, panel: $('panel'), count: $('count'), pill: $('pill') };
     checkSort();
   }
 
@@ -423,7 +407,7 @@
         let node;
         while ((node = walker.nextNode())) {
           if (!(h1.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) || h1.contains(node)) continue;
-          const price = node.textContent.replace(/[\u200e\u200f]/g, '').trim();
+          const price = node.textContent.replace(/[\u061c\u200e\u200f]/g, '').trim();
           if (!price) continue;
           if (PRICE.test(price)) return { title, price, node, h1 };
           up = 4; // other text follows this heading, so it is not a listing title
