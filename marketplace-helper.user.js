@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marketplace Helper
 // @namespace    marketplace-helper
-// @version      0.4.0
+// @version      0.4.1
 // @description  Dims opened listings, hides unwanted words, copies title and price, and tightens the Marketplace layout.
 // @match        https://www.facebook.com/*
 // @match        https://web.facebook.com/*
@@ -208,6 +208,28 @@
     ui.panel.style.maxHeight = `${below ? innerHeight - Math.max(8, icon + 42) - 8 : icon - 14}px`;
   }
 
+  // Page structure only: no titles, names or search words.
+  function sortReport() {
+    const groups = new Map();
+    for (const link of document.querySelectorAll(LINKS)) {
+      const cell = cellOf(link), parent = cell.parentElement;
+      if (!groups.has(parent)) groups.set(parent, new Set());
+      groups.get(parent).add(cell);
+    }
+    const describe = el => {
+      const c = getComputedStyle(el);
+      return `${el.tagName.toLowerCase()} ${c.display} ${c.flexDirection} ${c.flexWrap} children=${el.children.length}`;
+    };
+    const lines = [`version 0.4.1, sortBy=${new URLSearchParams(location.search).get('sortBy')}, setting=${state.sort}`,
+      `links=${document.querySelectorAll(LINKS).length}, groups=${groups.size}`];
+    [...groups].slice(0, 15).forEach(([parent, cells], i) => {
+      const first = [...cells].slice(0, 6);
+      lines.push(`#${i} cells=${cells.size} sidebar=${!!parent.querySelector(SIDEBAR)} | ${describe(parent)} | up: ${parent.parentElement ? describe(parent.parentElement) : '-'}`,
+        `   prices=${first.map(priceOf)} order=${first.map(c => c.style.order || '-')} top=${first.map(c => Math.round(c.getBoundingClientRect().top))}`);
+    });
+    return lines.join('\n');
+  }
+
   function buildUI() {
     const host = document.createElement('div');
     host.style.cssText = 'position:fixed;z-index:2147483000;';
@@ -242,8 +264,8 @@
         #dim::after { content:""; position:absolute; top:2px; left:2px; width:16px; height:16px; border-radius:50%; background:#fff; transition:left .15s; }
         #dim:checked { background:var(--blue); }
         #dim:checked::after { left:18px; }
-        #clear { width:100%; height:36px; margin-top:8px; border:0; border-radius:6px; background:var(--soft); color:var(--soft-text); font-weight:600; cursor:pointer; }
-        #clear:hover { filter:brightness(1.1); }
+        #clear, #report { width:100%; height:36px; margin-top:8px; border:0; border-radius:6px; background:var(--soft); color:var(--soft-text); font-weight:600; cursor:pointer; }
+        #clear:hover, #report:hover { filter:brightness(1.1); }
       </style>
       <button id="icon" title="Marketplace Helper" aria-label="Marketplace Helper" aria-expanded="false">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/></svg>
@@ -267,6 +289,7 @@
         <hr>
         <label class="row">Dim listings I've opened<input type="checkbox" id="dim"></label>
         <button id="clear">Forget opened listings</button>
+        <button id="report">Copy sort report</button>
       </div>`;
     const $ = id => root.getElementById(id);
     $('words').value = state.words.join('\n');
@@ -287,6 +310,11 @@
     };
     for (const radio of root.querySelectorAll('[name="layout"]')) radio.onchange = e => { state.layout = e.target.value; api.storage.local.set({ layout: state.layout }); schedule(); };
     $('dim').onchange = e => { state.dim = e.target.checked; api.storage.local.set({ dim: state.dim }); schedule(); };
+    $('report').onclick = async () => {
+      try { await navigator.clipboard.writeText(sortReport()); $('report').textContent = 'Copied'; }
+      catch { $('report').textContent = 'Copy failed'; }
+      setTimeout(() => { $('report').textContent = 'Copy sort report'; }, 2000);
+    };
     $('clear').onclick = () => { state.seen = {}; api.storage.local.set({ seen: {} }); schedule(); };
     // Stop Facebook's keyboard shortcuts from firing while typing here.
     for (const type of ['keydown', 'keyup', 'keypress']) host.addEventListener(type, e => e.stopPropagation());
