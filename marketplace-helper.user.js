@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marketplace Helper
 // @namespace    marketplace-helper
-// @version      0.4.2
+// @version      0.4.3
 // @description  Dims opened listings, hides unwanted words, copies title and price, and tightens the Marketplace layout.
 // @match        https://www.facebook.com/*
 // @match        https://web.facebook.com/*
@@ -39,6 +39,9 @@
 .fbm-list .fbm-thumb { flex: 0 0 110px !important; width: 110px !important; height: 110px !important; position: relative !important; overflow: hidden !important; border-radius: 8px; }
 .fbm-list .fbm-thumb * { padding-top: 0 !important; height: 100% !important; }
 .fbm-list .fbm-thumb img { position: absolute !important; inset: 0; width: 100% !important; object-fit: cover !important; }
+
+[data-fbm-sorting] { overflow-anchor: none; }
+[data-fbm-sorting] > * { order: 1000000; overflow-anchor: none; }
 `);
   const ITEM = /\/marketplace\/item\/(\d+)/;
   const LINKS = 'a[href*="/marketplace/item/"]';
@@ -115,25 +118,43 @@
   }
 
   // Reorders visually, leaving Facebook's own page structure untouched.
+  // Once you have scrolled down, placed cards stay where they are and newly
+  // loaded ones are sorted among themselves below them, so the page never jumps.
+  let sortedAs = '';
   function sortGrids(grids) {
-    for (const el of document.querySelectorAll('[data-fbm-order]')) {
-      el.style.order = '';
-      delete el.dataset.fbmOrder;
-    }
     const direction = sortDirection();
+    const key = `${direction} ${location.pathname}${location.search}`;
+    if (key !== sortedAs || !direction) {
+      for (const el of document.querySelectorAll('[data-fbm-order]')) {
+        el.style.order = '';
+        delete el.dataset.fbmOrder;
+      }
+      for (const el of document.querySelectorAll('[data-fbm-sorting]')) delete el.dataset.fbmSorting;
+      sortedAs = key;
+    }
     if (!direction) return;
-    const put = (el, order) => { el.style.order = order; el.dataset.fbmOrder = ''; };
+    const put = (el, order, id = '') => { el.style.order = order; el.dataset.fbmOrder = id; };
     for (const grid of grids) {
+      grid.dataset.fbmSorting = '';
+      const keep = grid.getBoundingClientRect().top < -200;
       let section = 0, cards = [], blanks = [];
       const flush = () => {
+        let next = section * 10000;
+        const fresh = cards.filter(c => {
+          // Facebook can reuse an element for another listing, so compare ids.
+          if (!keep || c.el.dataset.fbmOrder !== c.id) return true;
+          next = Math.max(next, Number(c.el.style.order) + 1);
+          return false;
+        });
         // Cards without a price go last.
-        cards.sort((a, b) => (a.price === null) - (b.price === null) || (a.price - b.price) * direction);
-        cards.forEach((c, i) => put(c.el, section * 10000 + i));
+        fresh.sort((a, b) => (a.price === null) - (b.price === null) || (a.price - b.price) * direction);
+        fresh.forEach((c, i) => put(c.el, next + i, c.id));
         for (const el of blanks) put(el, section * 10000 + 9000);
         cards = []; blanks = [];
       };
       for (const el of grid.children) {
-        if (el.matches(LINKS) || el.querySelector(LINKS)) cards.push({ el, price: priceOf(el) });
+        const link = el.matches(LINKS) ? el : el.querySelector(LINKS);
+        if (link) cards.push({ el, id: link.href.match(ITEM)?.[1] ?? '', price: priceOf(el) });
         else if (isHeading(el, grid)) { // never sort across a heading
           flush(); section++; put(el, section * 10000 - 1);
         } else blanks.push(el);
@@ -228,7 +249,7 @@
       const c = getComputedStyle(el);
       return `${el.tagName.toLowerCase()} ${c.display} ${c.flexDirection} ${c.flexWrap} children=${el.children.length}`;
     };
-    const lines = [`version 0.4.2, sortBy=${new URLSearchParams(location.search).get('sortBy')}, setting=${state.sort}`,
+    const lines = [`version 0.4.3, sortBy=${new URLSearchParams(location.search).get('sortBy')}, setting=${state.sort}`,
       `links=${document.querySelectorAll(LINKS).length}, groups=${groups.size}`];
     [...groups].slice(0, 15).forEach(([parent, cells], i) => {
       const first = [...cells].slice(0, 6);
