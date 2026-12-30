@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         Marketplace Helper
 // @namespace    marketplace-helper
-// @version      0.8.0
+// @version      0.9.0
 // @description  Dims opened listings, hides unwanted words, copies title and price, and tightens the Marketplace layout.
 // @match        https://www.facebook.com/*
 // @match        https://web.facebook.com/*
+// @match        https://m.facebook.com/*
 // @run-at       document-idle
 // @noframes
 // @updateURL    https://raw.githubusercontent.com/VIOLENTNINJA0/marketplace-helper/main/marketplace-helper.user.js
@@ -514,7 +515,52 @@
     if (copy.parentElement !== document.documentElement) document.documentElement.append(copy);
   }
 
+  // The phone site is built differently. For now it only offers a report on the
+  // page's structure: no titles, names, places or account details.
+  function mobileReport() {
+    const describe = el => {
+      const attrs = [...el.attributes].map(a =>
+        ['data-mcomponent', 'data-type', 'role'].includes(a.name) ? `${a.name}=${a.value}` : a.name);
+      return `${el.tagName.toLowerCase()}[${attrs.join(' ')}] kids=${el.children.length} w=${Math.round(el.getBoundingClientRect().width)}`;
+    };
+    const lines = [`version 0.9.0, path=${location.pathname.replace(/\d+/g, 'N')}, width=${innerWidth}`,
+      `item links=${document.querySelectorAll(LINKS).length}, all links=${document.links.length}, images=${document.images.length}`];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let count = 0;
+    while (count < 3 && walker.nextNode()) {
+      const text = walker.currentNode.textContent.replace(/[\u061c\u200e\u200f]/g, '').trim();
+      if (!PRICE.test(text)) continue;
+      lines.push(`price #${++count}: ${text}`);
+      for (let el = walker.currentNode.parentElement, up = 0; el && el !== document.body && up < 9; el = el.parentElement, up++) {
+        lines.push(`  ${up} ${describe(el)}`);
+      }
+    }
+    return lines.join('\n');
+  }
+
+  function startMobile() {
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;z-index:2147483647;right:12px;bottom:90px;';
+    const root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = `
+      <style>
+        button { height:44px; padding:0 18px; border:0; border-radius:22px; background:#0866ff; color:#fff; font:600 15px system-ui,sans-serif; box-shadow:0 2px 8px #0005; }
+        textarea { display:block; width:80vw; height:40vh; margin-bottom:8px; font:12px monospace; }
+      </style>
+      <textarea hidden readonly></textarea><button>Copy page report</button>`;
+    const box = root.querySelector('textarea'), button = root.querySelector('button');
+    button.onclick = async () => {
+      box.value = mobileReport();
+      try { await navigator.clipboard.writeText(box.value); button.textContent = 'Copied'; box.hidden = true; }
+      catch { box.hidden = false; box.select(); button.textContent = 'Select all and copy'; }
+      setTimeout(() => { button.textContent = 'Copy page report'; }, 3000);
+    };
+    document.documentElement.append(host);
+    setInterval(() => { host.style.display = location.pathname.startsWith('/marketplace') ? '' : 'none'; }, 500);
+  }
+
   async function start() {
+    if (location.hostname === 'm.facebook.com') return startMobile();
     Object.assign(state, await api.storage.local.get(Object.keys(state)));
     compile();
     buildUI();
