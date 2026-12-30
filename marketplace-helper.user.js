@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marketplace Helper
 // @namespace    marketplace-helper
-// @version      0.5.0
+// @version      0.6.0
 // @description  Dims opened listings, hides unwanted words, copies title and price, and tightens the Marketplace layout.
 // @match        https://www.facebook.com/*
 // @match        https://web.facebook.com/*
@@ -94,6 +94,32 @@
     return by === 'price_ascend' ? 1 : by === 'price_descend' ? -1 : 0;
   }
 
+  const facebookSort = () => new URLSearchParams(location.search).get('sortBy') || 'best_match';
+  const shownSort = () => {
+    const direction = sortDirection();
+    return direction ? (direction > 0 ? 'price_ascend' : 'price_descend') : facebookSort();
+  };
+  const checkSort = () => {
+    for (const radio of ui.host.shadowRoot.querySelectorAll('[name="sort"]')) radio.checked = radio.value === shownSort();
+  };
+
+  // Prices are sorted here. Distance and date are not on the cards, so those
+  // use Facebook's own order, which means loading the search again.
+  function chooseSort(value) {
+    const byPrice = value.startsWith('price_');
+    if (!byPrice && value !== facebookSort()) {
+      if (!confirm('Facebook has to reload the search for this order, and your collected listings start again. Continue?')) return checkSort();
+      api.storage.local.set({ sort: 'auto' });
+      const url = new URL(location.href);
+      url.searchParams.set('sortBy', value);
+      return location.assign(url);
+    }
+    state.sort = byPrice ? value : 'auto';
+    api.storage.local.set({ sort: state.sort });
+    checkSort();
+    view?.render();
+  }
+
   // The first price on a card is the current one; a crossed-out price comes after it.
   function priceOf(cell) {
     const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
@@ -143,7 +169,16 @@
     return el;
   };
 
-  function closeView() { view?.remove(); view = null; }
+  function closeView() {
+    if (!view) return;
+    view.remove();
+    view = null;
+    const { host, panel } = ui;
+    delete host.dataset.docked;
+    host.style.cssText = 'position:fixed;z-index:2147483000;';
+    panel.hidden = true;
+    placeButton();
+  }
 
   function openView() {
     closeView();
@@ -157,7 +192,7 @@
       :host([data-theme="dark"]) { --bg:var(--web-wash,#1c1c1d); --card:var(--card-background,#252728); --text:var(--primary-text,#e2e5e9);
         --muted:var(--secondary-text,#b0b3b8); --round:var(--secondary-button-background,#ffffff1a); }
       * { box-sizing:border-box; margin:0; font-family:"Segoe UI",Helvetica,Arial,sans-serif; }
-      #page { height:100%; overflow-y:auto; overscroll-behavior:contain; background:var(--bg); color:var(--text); }
+      #page { height:100%; margin-left:340px; overflow-y:auto; overscroll-behavior:contain; background:var(--bg); color:var(--text); }
       header { position:sticky; top:0; z-index:1; display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:12px 16px; background:var(--card); box-shadow:0 1px 3px #0003; }
       h2 { font-size:20px; margin-right:auto; }
       button { height:36px; padding:0 14px; border:0; border-radius:6px; background:var(--round); color:var(--text); font-weight:600; cursor:pointer; }
@@ -165,18 +200,22 @@
       main { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:16px 8px; padding:16px; }
       a { color:inherit; text-decoration:none; min-width:0; }
       a.seen { opacity:.4; }
+      main.dense { grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); }
+      main.list { grid-template-columns:repeat(auto-fill,minmax(min(340px,100%),1fr)); }
+      main.list a { display:grid; grid-template-columns:110px minmax(0,1fr); column-gap:12px; align-content:center; }
+      main.list a > :first-child { grid-row:span 3; }
+      main.list b { margin:0; align-self:end; }
       img, .blank { display:block; width:100%; aspect-ratio:1; object-fit:cover; border-radius:8px; background:var(--round); }
       b { display:block; margin-top:8px; font-size:17px; }
       span { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:15px; }
       small { display:block; color:var(--muted); font-size:13px; }
     ` });
     const heading = make('h2'), grid = make('main');
-    const order = [['price_ascend', 'Lowest first'], ['price_descend', 'Highest first'], ['off', 'As found']]
-      .map(([value, label]) => make('button', { textContent: label, value }));
     const render = () => {
-      const list = results(), direction = sortDirection();
+      const list = results();
       heading.textContent = `${list.length} listings`;
-      for (const b of order) b.setAttribute('aria-pressed', b.value === (direction === 1 ? 'price_ascend' : direction === -1 ? 'price_descend' : 'off'));
+      grid.className = state.layout;
+      checkSort();
       grid.replaceChildren(...list.map(item => {
         const link = make('a', { href: `/marketplace/item/${item.id}/`, target: '_blank', rel: 'noopener',
           className: state.dim && item.id in state.seen ? 'seen' : '' },
@@ -188,17 +227,16 @@
         return link;
       }));
     };
-    for (const b of order) b.onclick = () => {
-      state.sort = b.value;
-      api.storage.local.set({ sort: state.sort });
-      ui.host.shadowRoot.querySelector(`[name="sort"][value="${b.value}"]`).checked = true;
-      render();
-    };
     const close = make('button', { textContent: 'Close', onclick: closeView });
-    root.append(style, make('div', { id: 'page' }, make('header', {}, heading, ...order, close), grid));
+    root.append(style, make('div', { id: 'page' }, make('header', {}, heading, close), grid));
     view.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Escape') closeView(); });
-    render();
+    view.render = render;
     document.documentElement.append(view);
+    ui.host.dataset.docked = '';
+    ui.host.style.cssText = 'position:fixed;z-index:2147483647;';
+    ui.panel.style.cssText = '';
+    ui.panel.hidden = false;
+    render();
     close.focus();
   }
 
@@ -256,7 +294,7 @@
   }
 
   function placeButton() {
-    if (!ui) return;
+    if (!ui || view) return;
     const input = document.querySelector(SEARCH);
     const r = (input?.closest('label') ?? input)?.getBoundingClientRect();
     const s = ui.host.style;
@@ -304,6 +342,8 @@
         h2 { font-size:20px; margin-bottom:12px; }
         h3 { font-size:17px; margin-bottom:8px; }
         #view { width:100%; height:36px; border:0; border-radius:6px; background:var(--blue); color:#fff; font-weight:600; cursor:pointer; }
+        :host([data-docked]) #icon, :host([data-docked]) #view, :host([data-docked]) #view + hr, :host([data-docked]) #count { display:none; }
+        :host([data-docked]) #panel { left:0; top:0; bottom:0; width:340px; border-radius:0; box-shadow:1px 0 0 var(--line); }
         hr { border:0; border-top:1px solid var(--line); margin:12px 0; }
         textarea { width:100%; height:96px; resize:vertical; padding:8px 12px; background:var(--field); color:var(--text); border:1px solid var(--line); border-radius:8px; outline:0; }
         textarea:focus { border-color:var(--blue); }
@@ -329,11 +369,12 @@
         <textarea id="words" dir="auto" aria-label="Words to hide, one per line" placeholder="One word or phrase per line"></textarea>
         <div id="count"></div>
         <hr>
-        <h3>Sort by price</h3>
-        <label class="row">Follow Facebook's choice<input type="radio" name="sort" value="auto"></label>
-        <label class="row">Lowest first<input type="radio" name="sort" value="price_ascend"></label>
-        <label class="row">Highest first<input type="radio" name="sort" value="price_descend"></label>
-        <label class="row">Off<input type="radio" name="sort" value="off"></label>
+        <h3>Sort by</h3>
+        <label class="row">Suggested<input type="radio" name="sort" value="best_match"></label>
+        <label class="row">Distance: Nearest first<input type="radio" name="sort" value="distance_ascend"></label>
+        <label class="row">Date listed: Newest first<input type="radio" name="sort" value="creation_time_descend"></label>
+        <label class="row">Price: Lowest first<input type="radio" name="sort" value="price_ascend"></label>
+        <label class="row">Price: Highest first<input type="radio" name="sort" value="price_descend"></label>
         <hr>
         <h3>Layout</h3>
         <label class="row">Facebook default<input type="radio" name="layout" value="default"></label>
@@ -347,10 +388,7 @@
     $('words').value = state.words.join('\n');
     (root.querySelector(`[value="${state.layout}"]`) ?? root.querySelector('[value="default"]')).checked = true;
     $('dim').checked = state.dim;
-    for (const radio of root.querySelectorAll('[name="sort"]')) {
-      radio.checked = radio.value === state.sort;
-      radio.onchange = e => { state.sort = e.target.value; api.storage.local.set({ sort: state.sort }); schedule(); };
-    }
+    for (const radio of root.querySelectorAll('[name="sort"]')) radio.onchange = e => chooseSort(e.target.value);
     $('icon').onclick = () => {
       $('panel').hidden = !$('panel').hidden;
       $('icon').setAttribute('aria-expanded', !$('panel').hidden);
@@ -358,16 +396,18 @@
     };
     $('words').oninput = e => {
       state.words = e.target.value.split('\n').map(w => w.trim()).filter(Boolean);
-      compile(); api.storage.local.set({ words: state.words }); schedule();
+      compile(); api.storage.local.set({ words: state.words }); schedule(); view?.render();
     };
-    for (const radio of root.querySelectorAll('[name="layout"]')) radio.onchange = e => { state.layout = e.target.value; api.storage.local.set({ layout: state.layout }); schedule(); };
-    $('dim').onchange = e => { state.dim = e.target.checked; api.storage.local.set({ dim: state.dim }); schedule(); };
+    for (const radio of root.querySelectorAll('[name="layout"]')) radio.onchange = e => { state.layout = e.target.value; api.storage.local.set({ layout: state.layout }); schedule(); view?.render(); };
+    $('dim').onchange = e => { state.dim = e.target.checked; api.storage.local.set({ dim: state.dim }); schedule(); view?.render(); };
     $('view').onclick = () => { $('panel').hidden = true; $('icon').setAttribute('aria-expanded', false); openView(); };
-    $('clear').onclick = () => { state.seen = {}; api.storage.local.set({ seen: {} }); schedule(); };
+    $('clear').onclick = () => { state.seen = {}; api.storage.local.set({ seen: {} }); schedule(); view?.render(); };
     // Stop Facebook's keyboard shortcuts from firing while typing here.
     for (const type of ['keydown', 'keyup', 'keypress']) host.addEventListener(type, e => e.stopPropagation());
+    host.addEventListener('keydown', e => { if (e.key === 'Escape') closeView(); });
     document.documentElement.append(host);
     ui = { host, panel: $('panel'), count: $('count'), view: $('view') };
+    checkSort();
   }
 
   const PRICE = /^(free|((?:[A-Z]{2,3}|[$€£﷼]|د\.ك\.?)\s?\d[\d.,]*|\d[\d.,]*\s?(?:[A-Z]{2,3}|[$€£﷼]|د\.ك\.?)))$/i;
